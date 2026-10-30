@@ -727,6 +727,9 @@ enum CuratorisAPI {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Curatoris/1.0", forHTTPHeaderField: "User-Agent")
         request.httpShouldHandleCookies = false
+        // The server has answered with a 200 HTML error page before, which URLCache then served for
+        // the rest of the day. API answers change daily anyway, so always go to the network.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
     }
 }
@@ -869,16 +872,20 @@ struct CuratorisSource: WallpaperSource {
             NSLog("CuratorisSource: Raw response: \(rawStr.prefix(500))")
         }
 
+        let json: Any
         do {
-            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                NSLog("CuratorisSource: Parsed JSON: \(json)")
-                return json
-            } else if let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                NSLog("CuratorisSource: Got array response, taking first element")
-                return arr.first
-            }
+            json = try JSONSerialization.jsonObject(with: data)
         } catch {
             NSLog("CuratorisSource: JSON parsing error: \(error)")
+            throw NSError(domain: "CuratorisSource", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "Server returned an unexpected response"])
+        }
+        if let dict = json as? [String: Any] {
+            NSLog("CuratorisSource: Parsed JSON: \(dict)")
+            return dict
+        } else if let arr = json as? [[String: Any]] {
+            NSLog("CuratorisSource: Got array response, taking first element")
+            return arr.first
         }
         return nil
     }
