@@ -231,7 +231,8 @@ class MenuBarController: NSObject, ObservableObject {
         preview.credit = fallbackSubtitle
 
         Task { @MainActor in
-            let info: WallpaperPreview?
+            var info: WallpaperPreview?
+            var loadError: Error?
             if isBing {
                 if let entry = await bingArchiveEntry(for: dateString) {
                     let (title, credit) = WallpaperPreview.splitCopyright(entry.copyright ?? entry.title)
@@ -242,14 +243,26 @@ class MenuBarController: NSObject, ObservableObject {
                 // The archive may have just loaded, which changes how far back we can go
                 updatePreviewNavigation()
             } else {
-                info = try? await CuratorisSource().fetchPreview(for: dateString)
+                do {
+                    info = try await CuratorisSource().fetchPreview(for: dateString)
+                } catch {
+                    loadError = error
+                }
             }
             // A newer navigation may have started while this one was loading
             guard previewKey == key else { return }
             preview.isLoading = false
             preview.imageURL = info?.imageURL
-            preview.title = info?.title ?? "No wallpaper for this day"
-            preview.credit = info?.credit ?? fallbackSubtitle
+            if let info {
+                preview.title = info.title
+                preview.credit = info.credit ?? fallbackSubtitle
+            } else {
+                NSLog("Menu preview for \(key) failed: \(loadError?.localizedDescription ?? "no wallpaper in response")")
+                preview.title = loadError == nil ? "No wallpaper for this day" : "Couldn't load wallpaper"
+                preview.credit = loadError?.localizedDescription ?? fallbackSubtitle
+                // Forget the key so the next time the menu opens it tries again
+                previewKey = nil
+            }
         }
     }
 
@@ -654,6 +667,7 @@ class MenuBarController: NSObject, ObservableObject {
 extension MenuBarController: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         isMenuOpen = true
+        refreshPreviewIfNeeded()
     }
 
     func menuDidClose(_ menu: NSMenu) {
@@ -820,7 +834,8 @@ struct CuratorisSource: WallpaperSource {
 
     func fetchPreview(for date: String? = nil) async throws -> WallpaperPreview? {
         guard let entry = try await fetchEntry(for: date) else { return nil }
-        guard let str = (entry["thumb"] as? String) ?? (entry["url"] as? String) else { return nil }
+        let thumb = (entry["thumb"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard let str = thumb ?? (entry["url"] as? String) else { return nil }
         return WallpaperPreview(
             imageURL: URL(string: str),
             title: entry["title"] as? String ?? "Curatoris",
@@ -840,11 +855,13 @@ struct CuratorisSource: WallpaperSource {
         let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            NSLog("CuratorisSource: HTTP error \((response as? HTTPURLResponse)?.statusCode ?? -1)")
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            NSLog("CuratorisSource: HTTP error \(status)")
             if let errorStr = String(data: data, encoding: .utf8) {
                 NSLog("CuratorisSource: Error response: \(errorStr.prefix(500))")
             }
-            return nil
+            throw NSError(domain: "CuratorisSource", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(status)"])
         }
 
         // Log raw response
